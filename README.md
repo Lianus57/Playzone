@@ -1,24 +1,44 @@
 # PLAYZONE
 
-PLAYZONE is a cross-platform gaming community project.
+PLAYZONE is a responsive gaming-community web app for desktop, tablet and mobile browsers.
 
-## Current status
+## Included in this version
 
-The first responsive web interface is available in `index.html`. It includes a navigation shell for overview, text chat, voice rooms, friends, communities and profile, plus a local-only chat preview.
+- Username/password registration and login (passwords are stored as bcrypt hashes).
+- Signed, HTTP-only session cookie.
+- Live shared community text chat using Socket.IO.
+- Friend requests by PLAYZONE username and request acceptance.
+- Online presence events.
+- A voice-room signaling layer using WebRTC; microphone permission is requested only after the user presses the join button.
+- Basic request throttling and server-side validation.
 
-**This is a frontend preview, not a live messaging service yet.** It does not currently provide real accounts, shared messages, friend requests, push notifications, voice/video calls, or console overlays. Preview messages are only kept in the current page session.
+## Important limitations
 
-## Planned architecture
+- This is an early working foundation, not a finished Discord replacement.
+- The current chat is one shared welcome room; private messages, multiple channels, moderation tools, reporting/blocking, account recovery and admin controls are not implemented yet.
+- WebRTC voice is peer-to-peer mesh and is suitable only for small test rooms. It may fail behind restrictive networks; a TURN server and a more scalable voice architecture are still needed.
+- The JSON database is stored on the server filesystem. Render's free web-service filesystem is ephemeral, so accounts and messages can be lost when the service restarts or redeploys. Do not use this as a place for important or sensitive conversations. A managed persistent database must be connected before public launch.
+- There is no email verification or password reset. Keep your password unique and do not reuse a password from another service.
+- A website cannot provide a reliable in-game voice overlay on PS4/PS5. Native console apps and system-level overlays require platform-holder approval and supported development access.
 
-- Frontend: responsive web app for desktop, tablet and mobile browsers.
-- Backend: authentication, API and persistent database.
-- Realtime: WebSocket messaging and WebRTC or a suitable voice service.
-- Security: server-side authorization, rate limiting, and a trusted authentication provider. Never collect PlayStation passwords or session tokens.
+## Run locally
 
-## Deployment on Render
+Requires Node.js 20 or newer.
 
-Create a **Static Site** connected to this repository. The publish directory is `.`; no build command is needed.
+```bash
+npm install
+npm start
+```
 
-## Console limitations
+Open `http://localhost:3000`.
 
-A web app may be usable in supported console browsers for basic pages, but a normal website cannot provide a reliable in-game voice overlay while a PS4 or PS5 game is running. Native console apps and system-level overlays require platform-holder approval and supported development access.
+## Render deployment
+
+The repository now contains a Node web-service Blueprint in `render.yaml`. The previous Render deployment was a **Static Site**. A static service cannot run this backend. Create a new **Web Service** connected to this repository, with:
+
+- Runtime: Node
+- Build command: `npm install`
+- Start command: `npm start`
+- Plan: Free (if available in your account/region)
+
+Render will generate `SESSION_SECRET` from the Blueprint. The current free filesystem is temporary; connect a managed database and configure durable storage before inviting other people to use real accounts.
