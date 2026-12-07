@@ -105,7 +105,7 @@ app.post("/api/passkeys/register/options", auth, async (req, res) => {
       userDisplayName: req.user.username,
       attestationType: "none",
       excludeCredentials: (req.user.passkeys || []).map(k => ({ id: k.id, transports: k.transports })),
-      authenticatorSelection: { residentKey: "preferred", userVerification: "preferred" },
+      authenticatorSelection: { residentKey: "preferred", userVerification: "required", authenticatorAttachment: "platform" },
       timeout: 60000,
     });
     saveChallenge(options.challenge, { kind: "register", userId: req.user.id, ...passkeyConfig(req) });
@@ -122,7 +122,7 @@ app.post("/api/passkeys/register/verify", auth, async (req, res) => {
       expectedChallenge: challenge,
       expectedOrigin: saved.origin,
       expectedRPID: saved.rpID,
-      requireUserVerification: false,
+      requireUserVerification: true,
     });
     if (!verification.verified || !verification.registrationInfo) return res.status(400).json({ error: "Passkey konnte nicht bestätigt werden." });
     const c = verification.registrationInfo.credential;
@@ -146,7 +146,6 @@ app.delete("/api/passkeys/:id", auth, (req, res) => {
   const current = req.user.passkeys || [];
   const next = current.filter(k => k.id !== req.params.id);
   if (next.length === current.length) return res.status(404).json({ error: "Passkey nicht gefunden." });
-  if (!next.length) return res.status(400).json({ error: "Der letzte Passkey kann nicht entfernt werden, solange kein Passwort-Login als Rückfalloption vorhanden ist." });
   req.user.passkeys = next; save(); res.json({ ok: true });
 });
 app.post("/api/passkeys/login/options", async (req, res) => {
@@ -159,7 +158,7 @@ app.post("/api/passkeys/login/options", async (req, res) => {
     const options = await generateAuthenticationOptions({
       rpID,
       allowCredentials: user.passkeys.map(k => ({ id: k.id, transports: k.transports })),
-      userVerification: "preferred",
+      userVerification: "required",
       timeout: 60000,
     });
     saveChallenge(options.challenge, { kind: "login", userId: user.id, origin, rpID });
