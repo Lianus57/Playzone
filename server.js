@@ -169,7 +169,7 @@ app.post("/api/groups", auth, (req, res) => {
 });
 app.post("/api/groups/join", auth, (req, res) => {
   const code = String(req.body.inviteCode || "").trim();
-  const group = db.groups.find(g => g.inviteCode === code);
+  const group = db.groups.find(g => (code && g.inviteCode === code) || (req.body.groupId && g.id === String(req.body.groupId) && g.visibility === "public"));
   if (!group) return res.status(404).json({ error: "Einladungscode nicht gefunden." });
   if (groupMember(group, req.user.id)) return res.json({ group: publicGroup(group), alreadyMember: true });
   if (group.members.length >= 500) return res.status(400).json({ error: "Diese Gruppe ist voll." });
