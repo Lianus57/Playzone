@@ -8,6 +8,7 @@ PLAYZONE is a responsive gaming-community web app for desktop, tablet and mobile
 - Signed, HTTP-only session cookie.
 - Live shared community text chat using Socket.IO.
 - Friend requests by PLAYZONE username and request acceptance.
+- User-created public/private groups, invite links, text/voice channels, member roles and moderation controls.
 - Online presence events.
 - A voice-room signaling layer using WebRTC; microphone permission is requested only after the user presses the join button.
 - Basic request throttling and server-side validation.
@@ -15,7 +16,7 @@ PLAYZONE is a responsive gaming-community web app for desktop, tablet and mobile
 ## Important limitations
 
 - This is an early working foundation, not a finished Discord replacement.
-- The current chat is one shared welcome room; private messages, multiple channels, moderation tools, reporting/blocking, account recovery and admin controls are not implemented yet.
+- The global chat is one shared welcome room. Private direct messages, reporting/blocking, account recovery and platform-wide admin controls are not implemented yet.
 - WebRTC voice is peer-to-peer mesh and is suitable only for small test rooms. It may fail behind restrictive networks; a TURN server and a more scalable voice architecture are still needed.
 - The JSON database is stored on the server filesystem. Render's free web-service filesystem is ephemeral, so accounts and messages can be lost when the service restarts or redeploys. Do not use this as a place for important or sensitive conversations. A managed persistent database must be connected before public launch.
 - There is no email verification or password reset. Keep your password unique and do not reuse a password from another service.
@@ -41,7 +42,7 @@ The repository now contains a Node web-service Blueprint in `render.yaml`. The p
 - Start command: `npm start`
 - Plan: Free (if available in your account/region)
 
-Render will generate `SESSION_SECRET` from the Blueprint. The current free filesystem is temporary; connect a managed database and configure durable storage before inviting other people to use real accounts.
+Render must have a persistent environment variable named `SESSION_SECRET` with a secret value of at least 32 characters. The Blueprint in `render.yaml` generates this value automatically when the service is created or synchronized from the Blueprint. If the service was created manually, add the variable once in Render under the service settings → Environment. Never share the value publicly. Check `/api/health`: `authConfigured` must be `true`. If it is `false`, login and registration are intentionally blocked because sessions would otherwise stop working after a restart. The current free filesystem is temporary; connect a managed database and configure durable storage before inviting other people to use real accounts.
 
 
 ## PlayStation preparation
