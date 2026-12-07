@@ -4,9 +4,11 @@ const path = require("path");
 const fs = require("fs");
 const crypto = require("crypto");
 const bcrypt = require("bcryptjs");
+const { generateRegistrationOptions, verifyRegistrationResponse, generateAuthenticationOptions, verifyAuthenticationResponse } = require("@simplewebauthn/server");
 const { Server } = require("socket.io");
 
 const app = express();
+app.set("trust proxy", 1);
 const server = http.createServer(app);
 const io = new Server(server);
 const PORT = process.env.PORT || 3000;
@@ -18,6 +20,7 @@ app.use(express.json({ limit: "20kb" }));
 // Serve only the application shell; never expose server files or the JSON data store.
 
 let db = { users: [], messages: [], friendRequests: [], groups: [], groupMessages: [] };
+const passkeyChallenges = new Map();
 try { if (fs.existsSync(DB_FILE)) db = { ...db, ...JSON.parse(fs.readFileSync(DB_FILE, "utf8")) }; } catch (e) { console.error("Could not read database:", e.message); }
 db.groups ||= []; db.groupMessages ||= [];
 let saveTimer;
@@ -72,7 +75,122 @@ function limited(key, max = 8) {
   return old.count > max;
 }
 
-app.get("/api/health", (req, res) => res.json({ ok: true, service: "PLAYZONE", realtime: true }));
+app.get("/api/health", (req, res) => res.json({ ok: true, service: "PLAYZONE", realtime: true, passkeys: true }));
+
+function passkeyConfig(req) {
+  const origin = process.env.PASSKEY_ORIGIN || (req.protocol + "://" + req.get("host"));
+  const rpID = process.env.PASSKEY_RP_ID || req.hostname;
+  return { origin, rpID };
+}
+function saveChallenge(challenge, data) {
+  passkeyChallenges.set(challenge, { ...data, expiresAt: Date.now() + 5 * 60 * 1000 });
+}
+function takeChallenge(challenge, kind, userId) {
+  const item = passkeyChallenges.get(challenge);
+  passkeyChallenges.delete(challenge);
+  if (!item || item.expiresAt < Date.now() || item.kind !== kind || (userId && item.userId !== userId)) return null;
+  return item;
+}
+app.get("/api/passkeys", auth, (req, res) => {
+  res.json({ passkeys: (req.user.passkeys || []).map(k => ({ id: k.id, name: k.name, createdAt: k.createdAt, deviceType: k.deviceType, backedUp: k.backedUp })) });
+});
+app.post("/api/passkeys/register/options", auth, async (req, res) => {
+  try {
+    const { rpID } = passkeyConfig(req);
+    const options = await generateRegistrationOptions({
+      rpName: "PLAYZONE",
+      rpID,
+      userID: new TextEncoder().encode(req.user.id),
+      userName: req.user.username,
+      userDisplayName: req.user.username,
+      attestationType: "none",
+      excludeCredentials: (req.user.passkeys || []).map(k => ({ id: k.id, transports: k.transports })),
+      authenticatorSelection: { residentKey: "preferred", userVerification: "preferred" },
+      timeout: 60000,
+    });
+    saveChallenge(options.challenge, { kind: "register", userId: req.user.id, ...passkeyConfig(req) });
+    res.json({ options });
+  } catch (e) { console.error("Passkey registration options:", e); res.status(500).json({ error: "Passkey konnte nicht vorbereitet werden." }); }
+});
+app.post("/api/passkeys/register/verify", auth, async (req, res) => {
+  try {
+    const challenge = String(req.body.challenge || "");
+    const saved = takeChallenge(challenge, "register", req.user.id);
+    if (!saved) return res.status(400).json({ error: "Die Anfrage ist abgelaufen. Bitte erneut versuchen." });
+    const verification = await verifyRegistrationResponse({
+      response: req.body.credential,
+      expectedChallenge: challenge,
+      expectedOrigin: saved.origin,
+      expectedRPID: saved.rpID,
+      requireUserVerification: false,
+    });
+    if (!verification.verified || !verification.registrationInfo) return res.status(400).json({ error: "Passkey konnte nicht bestätigt werden." });
+    const c = verification.registrationInfo.credential;
+    req.user.passkeys ||= [];
+    if (req.user.passkeys.some(k => k.id === c.id)) return res.status(409).json({ error: "Dieser Passkey ist bereits gespeichert." });
+    req.user.passkeys.push({
+      id: c.id,
+      publicKey: Buffer.from(c.publicKey).toString("base64url"),
+      counter: c.counter,
+      transports: c.transports || [],
+      deviceType: verification.registrationInfo.credentialDeviceType,
+      backedUp: verification.registrationInfo.credentialBackedUp,
+      name: String(req.body.name || "Mein Passkey").trim().slice(0, 40) || "Mein Passkey",
+      createdAt: new Date().toISOString(),
+    });
+    save();
+    res.json({ verified: true, passkeys: req.user.passkeys.map(k => ({ id: k.id, name: k.name, createdAt: k.createdAt })) });
+  } catch (e) { console.error("Passkey registration verify:", e); res.status(400).json({ error: "Passkey-Prüfung fehlgeschlagen. Bitte erneut versuchen." }); }
+});
+app.delete("/api/passkeys/:id", auth, (req, res) => {
+  const current = req.user.passkeys || [];
+  const next = current.filter(k => k.id !== req.params.id);
+  if (next.length === current.length) return res.status(404).json({ error: "Passkey nicht gefunden." });
+  if (!next.length) return res.status(400).json({ error: "Der letzte Passkey kann nicht entfernt werden, solange kein Passwort-Login als Rückfalloption vorhanden ist." });
+  req.user.passkeys = next; save(); res.json({ ok: true });
+});
+app.post("/api/passkeys/login/options", async (req, res) => {
+  const username = String(req.body.username || "").trim();
+  if (limited("passkey-options:" + (req.ip || "unknown"), 10)) return res.status(429).json({ error: "Zu viele Versuche. Bitte später erneut versuchen." });
+  const user = db.users.find(u => u.username.toLowerCase() === username.toLowerCase());
+  if (!user || !(user.passkeys || []).length) return res.status(404).json({ error: "Für diesen Benutzernamen ist kein Passkey eingerichtet." });
+  try {
+    const { rpID, origin } = passkeyConfig(req);
+    const options = await generateAuthenticationOptions({
+      rpID,
+      allowCredentials: user.passkeys.map(k => ({ id: k.id, transports: k.transports })),
+      userVerification: "preferred",
+      timeout: 60000,
+    });
+    saveChallenge(options.challenge, { kind: "login", userId: user.id, origin, rpID });
+    res.json({ options, challenge: options.challenge });
+  } catch (e) { console.error("Passkey login options:", e); res.status(500).json({ error: "Passkey-Anmeldung konnte nicht vorbereitet werden." }); }
+});
+app.post("/api/passkeys/login/verify", async (req, res) => {
+  const challenge = String(req.body.challenge || "");
+  const saved = takeChallenge(challenge, "login");
+  if (!saved) return res.status(400).json({ error: "Die Anfrage ist abgelaufen. Bitte erneut versuchen." });
+  const user = db.users.find(u => u.id === saved.userId);
+  const credentialId = String(req.body.credential?.id || "");
+  const stored = user?.passkeys?.find(k => k.id === credentialId);
+  if (!user || !stored) return res.status(401).json({ error: "Passkey nicht erkannt." });
+  try {
+    const verification = await verifyAuthenticationResponse({
+      response: req.body.credential,
+      expectedChallenge: challenge,
+      expectedOrigin: saved.origin,
+      expectedRPID: saved.rpID,
+      credential: { id: stored.id, publicKey: Buffer.from(stored.publicKey, "base64url"), counter: stored.counter, transports: stored.transports },
+      requireUserVerification: false,
+    });
+    if (!verification.verified) return res.status(401).json({ error: "Passkey-Anmeldung fehlgeschlagen." });
+    stored.counter = verification.authenticationInfo.newCounter;
+    stored.deviceType = verification.authenticationInfo.credentialDeviceType;
+    stored.backedUp = verification.authenticationInfo.credentialBackedUp;
+    save(); setSession(res, user); res.json({ user: cleanUser(user) });
+  } catch (e) { console.error("Passkey login verify:", e); res.status(401).json({ error: "Passkey-Anmeldung fehlgeschlagen. Bitte erneut versuchen." }); }
+});
+
 app.post("/api/register", async (req, res) => {
   const username = String(req.body.username || "").trim();
   const password = String(req.body.password || "");
