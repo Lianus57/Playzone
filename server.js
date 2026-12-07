@@ -1,0 +1,172 @@
+const express = require("express");
+const http = require("http");
+const path = require("path");
+const fs = require("fs");
+const crypto = require("crypto");
+const bcrypt = require("bcryptjs");
+const { Server } = require("socket.io");
+
+const app = express();
+const server = http.createServer(app);
+const io = new Server(server);
+const PORT = process.env.PORT || 3000;
+const SECRET = process.env.SESSION_SECRET || crypto.randomBytes(32).toString("hex");
+const DATA_DIR = process.env.DATA_DIR || __dirname;
+const DB_FILE = path.join(DATA_DIR, "playzone-data.json");
+
+app.use(express.json({ limit: "20kb" }));
+app.use(express.static(__dirname));
+
+let db = { users: [], messages: [], friendRequests: [] };
+try { if (fs.existsSync(DB_FILE)) db = { ...db, ...JSON.parse(fs.readFileSync(DB_FILE, "utf8")) }; } catch (e) { console.error("Could not read database:", e.message); }
+let saveTimer;
+function save() {
+  clearTimeout(saveTimer);
+  saveTimer = setTimeout(() => {
+    try {
+      const tmp = DB_FILE + ".tmp";
+      fs.writeFileSync(tmp, JSON.stringify(db, null, 2));
+      fs.renameSync(tmp, DB_FILE);
+    } catch (e) { console.error("Database save failed:", e.message); }
+  }, 80);
+}
+const cleanUser = u => ({ id: u.id, username: u.username, createdAt: u.createdAt });
+function sign(payload) {
+  const body = Buffer.from(JSON.stringify(payload)).toString("base64url");
+  const sig = crypto.createHmac("sha256", SECRET).update(body).digest("base64url");
+  return body + "." + sig;
+}
+function verify(token) {
+  if (!token || !token.includes(".")) return null;
+  const [body, sig] = token.split(".");
+  const expected = crypto.createHmac("sha256", SECRET).update(body).digest("base64url");
+  const a = Buffer.from(sig || ""), b = Buffer.from(expected);
+  if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) return null;
+  try {
+    const data = JSON.parse(Buffer.from(body, "base64url").toString());
+    if (data.exp < Date.now()) return null;
+    return db.users.find(u => u.id === data.id) || null;
+  } catch { return null; }
+}
+function cookieToken(req) {
+  const raw = req.headers.cookie || "";
+  const item = raw.split(";").map(x => x.trim()).find(x => x.startsWith("pz_session="));
+  return item ? decodeURIComponent(item.slice("pz_session=".length)) : "";
+}
+function auth(req, res, next) {
+  const user = verify(cookieToken(req));
+  if (!user) return res.status(401).json({ error: "Bitte melde dich an." });
+  req.user = user; next();
+}
+function setSession(res, user) {
+  const token = sign({ id: user.id, exp: Date.now() + 1000 * 60 * 60 * 24 * 14 });
+  res.setHeader("Set-Cookie", "pz_session=" + encodeURIComponent(token) + "; HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=1209600");
+}
+const online = new Map();
+const rate = new Map();
+function limited(key, max = 8) {
+  const now = Date.now(), old = rate.get(key) || { start: now, count: 0 };
+  if (now - old.start > 60000) { old.start = now; old.count = 0; }
+  old.count++; rate.set(key, old);
+  return old.count > max;
+}
+
+app.get("/api/health", (req, res) => res.json({ ok: true, service: "PLAYZONE", realtime: true }));
+app.post("/api/register", async (req, res) => {
+  const username = String(req.body.username || "").trim();
+  const password = String(req.body.password || "");
+  if (!/^[A-Za-z0-9_]{3,18}$/.test(username)) return res.status(400).json({ error: "Benutzername: 3–18 Zeichen, nur Buchstaben, Zahlen und _." });
+  if (password.length < 8 || password.length > 72) return res.status(400).json({ error: "Das Passwort muss 8–72 Zeichen lang sein." });
+  if (db.users.some(u => u.username.toLowerCase() === username.toLowerCase())) return res.status(409).json({ error: "Dieser Benutzername ist bereits vergeben." });
+  if (limited("register:" + (req.ip || "unknown"), 5)) return res.status(429).json({ error: "Zu viele Versuche. Bitte später erneut versuchen." });
+  const user = { id: crypto.randomUUID(), username, passwordHash: await bcrypt.hash(password, 12), createdAt: new Date().toISOString(), friends: [] };
+  db.users.push(user); save(); setSession(res, user);
+  res.status(201).json({ user: cleanUser(user) });
+});
+app.post("/api/login", async (req, res) => {
+  const username = String(req.body.username || "").trim();
+  const password = String(req.body.password || "");
+  if (limited("login:" + (req.ip || "unknown"), 12)) return res.status(429).json({ error: "Zu viele Versuche. Bitte kurz warten." });
+  const user = db.users.find(u => u.username.toLowerCase() === username.toLowerCase());
+  if (!user || !(await bcrypt.compare(password, user.passwordHash))) return res.status(401).json({ error: "Benutzername oder Passwort stimmt nicht." });
+  setSession(res, user); res.json({ user: cleanUser(user) });
+});
+app.post("/api/logout", (req, res) => { res.setHeader("Set-Cookie", "pz_session=; HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=0"); res.json({ ok: true }); });
+app.get("/api/me", auth, (req, res) => res.json({ user: cleanUser(req.user) }));
+app.get("/api/friends", auth, (req, res) => {
+  const friends = (req.user.friends || []).map(id => db.users.find(u => u.id === id)).filter(Boolean).map(u => ({ ...cleanUser(u), online: online.has(u.id) }));
+  const incoming = db.friendRequests.filter(r => r.to === req.user.id).map(r => ({ ...r, user: cleanUser(db.users.find(u => u.id === r.from)) }));
+  res.json({ friends, incoming });
+});
+app.post("/api/friends/request", auth, (req, res) => {
+  const name = String(req.body.username || "").trim();
+  const target = db.users.find(u => u.username.toLowerCase() === name.toLowerCase());
+  if (!target) return res.status(404).json({ error: "Benutzer nicht gefunden." });
+  if (target.id === req.user.id) return res.status(400).json({ error: "Du kannst dich nicht selbst hinzufügen." });
+  if ((req.user.friends || []).includes(target.id)) return res.status(409).json({ error: "Ihr seid bereits befreundet." });
+  if (db.friendRequests.some(r => r.from === req.user.id && r.to === target.id)) return res.status(409).json({ error: "Anfrage bereits gesendet." });
+  const reverse = db.friendRequests.find(r => r.from === target.id && r.to === req.user.id);
+  if (reverse) { db.friendRequests = db.friendRequests.filter(r => r !== reverse); req.user.friends.push(target.id); target.friends.push(req.user.id); save(); return res.json({ ok: true, accepted: true }); }
+  db.friendRequests.push({ id: crypto.randomUUID(), from: req.user.id, to: target.id, createdAt: new Date().toISOString() }); save();
+  io.to("user:" + target.id).emit("friend:request", { username: req.user.username });
+  res.json({ ok: true, message: "Freundschaftsanfrage gesendet." });
+});
+app.post("/api/friends/accept", auth, (req, res) => {
+  const id = String(req.body.requestId || "");
+  const request = db.friendRequests.find(r => r.id === id && r.to === req.user.id);
+  if (!request) return res.status(404).json({ error: "Anfrage nicht gefunden." });
+  const other = db.users.find(u => u.id === request.from);
+  if (!other) return res.status(404).json({ error: "Benutzer nicht gefunden." });
+  req.user.friends ||= []; other.friends ||= [];
+  if (!req.user.friends.includes(other.id)) req.user.friends.push(other.id);
+  if (!other.friends.includes(req.user.id)) other.friends.push(req.user.id);
+  db.friendRequests = db.friendRequests.filter(r => r.id !== id); save();
+  io.to("user:" + other.id).emit("friend:accepted", { username: req.user.username });
+  res.json({ ok: true });
+});
+app.get("/api/messages", auth, (req, res) => res.json({ messages: db.messages.slice(-100) }));
+app.get("*", (req, res) => res.sendFile(path.join(__dirname, "index.html")));
+
+const socketUser = socket => verify((socket.handshake.headers.cookie || "").split(";").map(x => x.trim()).find(x => x.startsWith("pz_session="))?.slice("pz_session=".length) || "");
+io.use((socket, next) => {
+  const user = socketUser(socket);
+  if (!user) return next(new Error("Bitte anmelden"));
+  socket.user = user; next();
+});
+io.on("connection", socket => {
+  const user = socket.user;
+  online.set(user.id, socket.id);
+  socket.join("user:" + user.id);
+  io.emit("presence", { userId: user.id, username: user.username, online: true });
+  socket.emit("chat:history", db.messages.slice(-100));
+  socket.on("chat:send", data => {
+    const text = String(data?.text || "").trim();
+    if (!text || text.length > 1000 || limited("chat:" + user.id, 30)) return;
+    const message = { id: crypto.randomUUID(), userId: user.id, username: user.username, text, createdAt: new Date().toISOString() };
+    db.messages.push(message); db.messages = db.messages.slice(-500); save();
+    io.emit("chat:message", message);
+  });
+  socket.on("voice:join", room => {
+    const roomName = String(room || "lobby").slice(0, 40);
+    socket.join("voice:" + roomName);
+    socket.to("voice:" + roomName).emit("voice:peer-joined", { socketId: socket.id, username: user.username });
+    socket.emit("voice:joined", { room: roomName });
+  });
+  socket.on("voice:leave", room => {
+    const roomName = String(room || "lobby").slice(0, 40);
+    socket.to("voice:" + roomName).emit("voice:peer-left", { socketId: socket.id });
+    socket.leave("voice:" + roomName);
+  });
+  socket.on("voice:signal", data => {
+    if (!data || typeof data.to !== "string" || !data.signal) return;
+    io.to(data.to).emit("voice:signal", { from: socket.id, username: user.username, signal: data.signal });
+  });
+  socket.on("disconnect", () => {
+    if (online.get(user.id) === socket.id) {
+      online.delete(user.id);
+      io.emit("presence", { userId: user.id, username: user.username, online: false });
+    }
+    for (const room of socket.rooms) if (room.startsWith("voice:")) socket.to(room).emit("voice:peer-left", { socketId: socket.id });
+  });
+});
+server.listen(PORT, () => console.log("PLAYZONE listening on " + PORT));
