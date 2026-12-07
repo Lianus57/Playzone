@@ -42,7 +42,7 @@ The repository now contains a Node web-service Blueprint in `render.yaml`. The p
 - Start command: `npm start`
 - Plan: Free (if available in your account/region)
 
-Render must have a persistent environment variable named `SESSION_SECRET` with a secret value of at least 32 characters. The Blueprint in `render.yaml` generates this value automatically when the service is created or synchronized from the Blueprint. If the service was created manually, add the variable once in Render under the service settings → Environment. Never share the value publicly. Check `/api/health`: `authConfigured` must be `true`. If it is `false`, login and registration are intentionally blocked because sessions would otherwise stop working after a restart. The current free filesystem is temporary; connect a managed database and configure durable storage before inviting other people to use real accounts.
+Render must have a persistent environment variable named `SESSION_SECRET` with a secret value of at least 32 characters. The Blueprint in `render.yaml` generates this value automatically when the service is created or synchronized from the Blueprint. If the service was created manually, add the variable once in Render under the service settings → Environment. Never share the value publicly. Check `/api/health`: `authConfigured` should be `true`. If it is `false`, password registration and login still work for the current server process, but existing sessions can become invalid after a restart. Add the persistent secret before relying on accounts. The current free filesystem is temporary; connect a managed database and configure durable storage before inviting other people to use real accounts.
 
 
 ## PlayStation preparation
