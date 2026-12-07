@@ -17,8 +17,9 @@ const DB_FILE = path.join(DATA_DIR, "playzone-data.json");
 app.use(express.json({ limit: "20kb" }));
 // Serve only the application shell; never expose server files or the JSON data store.
 
-let db = { users: [], messages: [], friendRequests: [] };
+let db = { users: [], messages: [], friendRequests: [], groups: [], groupMessages: [] };
 try { if (fs.existsSync(DB_FILE)) db = { ...db, ...JSON.parse(fs.readFileSync(DB_FILE, "utf8")) }; } catch (e) { console.error("Could not read database:", e.message); }
+db.groups ||= []; db.groupMessages ||= [];
 let saveTimer;
 function save() {
   clearTimeout(saveTimer);
@@ -142,6 +143,59 @@ app.post("/api/friends/accept", auth, (req, res) => {
   res.json({ ok: true });
 });
 app.get("/api/messages", auth, (req, res) => res.json({ messages: db.messages.slice(-100) }));
+
+function groupMember(group, userId) { return group && (group.members || []).find(m => m.userId === userId); }
+function publicGroup(group) {
+  return { id: group.id, name: group.name, description: group.description, visibility: group.visibility,
+    ownerId: group.ownerId, inviteCode: group.inviteCode,
+    channels: group.channels || [], members: (group.members || []).map(m => ({ userId: m.userId, username: db.users.find(u => u.id === m.userId)?.username || "Spieler", role: m.role })) };
+}
+app.get("/api/groups", auth, (req, res) => {
+  const joined = db.groups.filter(g => groupMember(g, req.user.id)).map(g => ({ ...publicGroup(g), joined: true }));
+  const discover = db.groups.filter(g => g.visibility === "public" && !groupMember(g, req.user.id)).map(g => ({ ...publicGroup(g), inviteCode: undefined, joined: false }));
+  res.json({ groups: joined, discover });
+});
+app.post("/api/groups", auth, (req, res) => {
+  const name = String(req.body.name || "").trim();
+  const description = String(req.body.description || "").trim().slice(0, 240);
+  const visibility = req.body.visibility === "public" ? "public" : "private";
+  if (name.length < 3 || name.length > 40) return res.status(400).json({ error: "Der Gruppenname muss 3–40 Zeichen lang sein." });
+  if (db.groups.filter(g => groupMember(g, req.user.id)).length >= 30) return res.status(400).json({ error: "Du kannst maximal 30 Gruppen beitreten." });
+  const group = { id: crypto.randomUUID(), name, description, visibility, ownerId: req.user.id,
+    inviteCode: crypto.randomBytes(9).toString("base64url"), createdAt: new Date().toISOString(),
+    members: [{ userId: req.user.id, role: "owner", joinedAt: new Date().toISOString() }],
+    channels: [{ id: crypto.randomUUID(), name: "allgemein", type: "text" }, { id: crypto.randomUUID(), name: "Sprachraum", type: "voice" }] };
+  db.groups.push(group); save(); res.status(201).json({ group: publicGroup(group) });
+});
+app.post("/api/groups/join", auth, (req, res) => {
+  const code = String(req.body.inviteCode || "").trim();
+  const group = db.groups.find(g => g.inviteCode === code);
+  if (!group) return res.status(404).json({ error: "Einladungscode nicht gefunden." });
+  if (groupMember(group, req.user.id)) return res.json({ group: publicGroup(group), alreadyMember: true });
+  if (group.members.length >= 500) return res.status(400).json({ error: "Diese Gruppe ist voll." });
+  group.members.push({ userId: req.user.id, role: "member", joinedAt: new Date().toISOString() }); save();
+  io.to("group:" + group.id).emit("group:member-joined", { username: req.user.username });
+  res.json({ group: publicGroup(group) });
+});
+app.post("/api/groups/:id/channels", auth, (req, res) => {
+  const group = db.groups.find(g => g.id === req.params.id);
+  const member = groupMember(group, req.user.id);
+  if (!member) return res.status(404).json({ error: "Gruppe nicht gefunden." });
+  if (!["owner", "admin"].includes(member.role)) return res.status(403).json({ error: "Nur Besitzer und Admins können Kanäle erstellen." });
+  const name = String(req.body.name || "").trim().toLowerCase().replace(/[^a-z0-9äöüß_-]/g, "-").slice(0, 30);
+  const type = req.body.type === "voice" ? "voice" : "text";
+  if (name.length < 2) return res.status(400).json({ error: "Kanalname muss mindestens 2 Zeichen haben." });
+  if (group.channels.some(c => c.name === name)) return res.status(409).json({ error: "Diesen Kanal gibt es bereits." });
+  const channel = { id: crypto.randomUUID(), name, type }; group.channels.push(channel); save();
+  res.status(201).json({ channel, group: publicGroup(group) });
+});
+app.get("/api/groups/:id/messages", auth, (req, res) => {
+  const group = db.groups.find(g => g.id === req.params.id);
+  if (!groupMember(group, req.user.id)) return res.status(404).json({ error: "Gruppe nicht gefunden." });
+  const channelId = String(req.query.channel || "");
+  res.json({ messages: db.groupMessages.filter(m => m.groupId === group.id && (!channelId || m.channelId === channelId)).slice(-100) });
+});
+
 app.get("*", (req, res) => res.sendFile(path.join(__dirname, "index.html")));
 
 const socketUser = socket => verify((socket.handshake.headers.cookie || "").split(";").map(x => x.trim()).find(x => x.startsWith("pz_session="))?.slice("pz_session=".length) || "");
@@ -156,6 +210,16 @@ io.on("connection", socket => {
   socket.join("user:" + user.id);
   io.emit("presence", { userId: user.id, username: user.username, online: true });
   socket.emit("chat:history", db.messages.slice(-100));
+  socket.on("group:join", groupId => { const group = db.groups.find(g => g.id === String(groupId)); if (groupMember(group, user.id)) socket.join("group:" + group.id); });
+  socket.on("group:send", data => {
+    const group = db.groups.find(g => g.id === String(data?.groupId));
+    const member = groupMember(group, user.id);
+    const channel = group?.channels?.find(c => c.id === String(data?.channelId) && c.type === "text");
+    const text = String(data?.text || "").trim();
+    if (!member || !channel || !text || text.length > 1000 || limited("group-chat:" + user.id, 40)) return;
+    const message = { id: crypto.randomUUID(), groupId: group.id, channelId: channel.id, userId: user.id, username: user.username, text, createdAt: new Date().toISOString() };
+    db.groupMessages.push(message); db.groupMessages = db.groupMessages.slice(-3000); save(); io.to("group:" + group.id).emit("group:message", message);
+  });
   socket.on("chat:send", data => {
     const text = String(data?.text || "").trim();
     if (!text || text.length > 1000 || limited("chat:" + user.id, 30)) return;
