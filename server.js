@@ -220,7 +220,8 @@ app.delete("/api/groups/:id/members/:userId", auth, (req, res) => {
     (actor.role === "moderator" && target.role === "member");
   if (!allowed) return res.status(403).json({ error: "Du darfst dieses Mitglied nicht entfernen." });
   group.members = group.members.filter(m => m.userId !== target.userId);
-  io.in("group:" + group.id).socketsLeave("group:" + group.id);
+  const targetSocketId = online.get(target.userId);
+  if (targetSocketId) io.sockets.sockets.get(targetSocketId)?.leave("group:" + group.id);
   save(); res.json({ ok: true, group: publicGroup(group) });
 });
 app.post("/api/groups/:id/leave", auth, (req, res) => {
