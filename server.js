@@ -77,7 +77,6 @@ function limited(key, max = 8) {
 app.get("/api/health", (req, res) => res.json({ ok: true, service: "PLAYZONE", realtime: true, authConfigured: SESSION_SECRET_CONFIGURED }));
 
 app.post("/api/register", async (req, res) => {
-  if (!SESSION_SECRET_CONFIGURED) return res.status(503).json({ error: "Server-Konfiguration fehlt: In Render muss SESSION_SECRET als geheimer Wert mit mindestens 32 Zeichen gesetzt sein. Bitte den Betreiber informieren." });
   const username = String(req.body.username || "").trim();
   const password = String(req.body.password || "");
   if (!/^[A-Za-z0-9_]{3,18}$/.test(username)) return res.status(400).json({ error: "Benutzername: 3–18 Zeichen, nur Buchstaben, Zahlen und _." });
@@ -91,7 +90,6 @@ app.post("/api/register", async (req, res) => {
   } catch (e) { console.error("Registration failed:", e); res.status(500).json({ error: "Registrierung ist gerade fehlgeschlagen. Bitte versuche es später erneut." }); }
 });
 app.post("/api/login", async (req, res) => {
-  if (!SESSION_SECRET_CONFIGURED) return res.status(503).json({ error: "Server-Konfiguration fehlt: In Render muss SESSION_SECRET als geheimer Wert mit mindestens 32 Zeichen gesetzt sein. Bitte den Betreiber informieren." });
   const username = String(req.body.username || "").trim();
   const password = String(req.body.password || "");
   if (limited("login:" + (req.ip || "unknown"), 40)) return res.status(429).json({ error: "Zu viele Versuche. Bitte kurz warten." });
