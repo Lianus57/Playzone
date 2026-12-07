@@ -221,7 +221,14 @@ app.delete("/api/groups/:id/members/:userId", auth, (req, res) => {
   if (!allowed) return res.status(403).json({ error: "Du darfst dieses Mitglied nicht entfernen." });
   group.members = group.members.filter(m => m.userId !== target.userId);
   const targetSocketId = online.get(target.userId);
-  if (targetSocketId) io.sockets.sockets.get(targetSocketId)?.leave("group:" + group.id);
+  const targetSocket = targetSocketId && io.sockets.sockets.get(targetSocketId);
+  if (targetSocket) {
+    targetSocket.leave("group:" + group.id);
+    for (const room of [...targetSocket.rooms]) if (room.startsWith("voice:group-" + group.id + "-")) {
+      targetSocket.to(room).emit("voice:peer-left", { socketId: targetSocket.id });
+      targetSocket.leave(room);
+    }
+  }
   save(); res.json({ ok: true, group: publicGroup(group) });
 });
 app.post("/api/groups/:id/leave", auth, (req, res) => {
@@ -232,7 +239,14 @@ app.post("/api/groups/:id/leave", auth, (req, res) => {
   if (member.role === "owner") return res.status(400).json({ error: "Der Besitzer kann nicht einfach austreten. Lösche die Gruppe oder übertrage zuerst den Besitz." });
   group.members = group.members.filter(m => m.userId !== req.user.id);
   const sock = online.get(req.user.id);
-  if (sock) io.sockets.sockets.get(sock)?.leave("group:" + group.id);
+  const activeSocket = sock && io.sockets.sockets.get(sock);
+  if (activeSocket) {
+    activeSocket.leave("group:" + group.id);
+    for (const room of [...activeSocket.rooms]) if (room.startsWith("voice:group-" + group.id + "-")) {
+      activeSocket.to(room).emit("voice:peer-left", { socketId: activeSocket.id });
+      activeSocket.leave(room);
+    }
+  }
   save(); res.json({ ok: true });
 });
 app.delete("/api/groups/:id", auth, (req, res) => {
