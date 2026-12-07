@@ -11,7 +11,8 @@ app.set("trust proxy", 1);
 const server = http.createServer(app);
 const io = new Server(server);
 const PORT = process.env.PORT || 3000;
-const SECRET = process.env.SESSION_SECRET || crypto.randomBytes(32).toString("hex");
+const SESSION_SECRET_CONFIGURED = Boolean(process.env.SESSION_SECRET && process.env.SESSION_SECRET.length >= 32);
+const SECRET = SESSION_SECRET_CONFIGURED ? process.env.SESSION_SECRET : crypto.randomBytes(32).toString("hex");
 const DATA_DIR = process.env.DATA_DIR || __dirname;
 const DB_FILE = path.join(DATA_DIR, "playzone-data.json");
 
@@ -53,7 +54,7 @@ function verify(token) {
 function cookieToken(req) {
   const raw = req.headers.cookie || "";
   const item = raw.split(";").map(x => x.trim()).find(x => x.startsWith("pz_session="));
-  return item ? decodeURIComponent(item.slice("pz_session=".length)) : "";
+  return item ? item.slice("pz_session=".length) : "";
 }
 function auth(req, res, next) {
   const user = verify(cookieToken(req));
@@ -73,7 +74,7 @@ function limited(key, max = 8) {
   return old.count > max;
 }
 
-app.get("/api/health", (req, res) => res.json({ ok: true, service: "PLAYZONE", realtime: true }));
+app.get("/api/health", (req, res) => res.json({ ok: true, service: "PLAYZONE", realtime: true, authConfigured: SESSION_SECRET_CONFIGURED }));
 
 app.post("/api/register", async (req, res) => {
   const username = String(req.body.username || "").trim();
@@ -81,18 +82,22 @@ app.post("/api/register", async (req, res) => {
   if (!/^[A-Za-z0-9_]{3,18}$/.test(username)) return res.status(400).json({ error: "Benutzername: 3–18 Zeichen, nur Buchstaben, Zahlen und _." });
   if (password.length < 8 || password.length > 72) return res.status(400).json({ error: "Das Passwort muss 8–72 Zeichen lang sein." });
   if (db.users.some(u => u.username.toLowerCase() === username.toLowerCase())) return res.status(409).json({ error: "Dieser Benutzername ist bereits vergeben." });
-  if (limited("register:" + (req.ip || "unknown"), 5)) return res.status(429).json({ error: "Zu viele Versuche. Bitte später erneut versuchen." });
-  const user = { id: crypto.randomUUID(), username, passwordHash: await bcrypt.hash(password, 12), createdAt: new Date().toISOString(), friends: [] };
-  db.users.push(user); save(); setSession(res, user);
-  res.status(201).json({ user: cleanUser(user) });
+  if (limited("register:" + (req.ip || "unknown"), 30)) return res.status(429).json({ error: "Zu viele Versuche. Bitte später erneut versuchen." });
+  try {
+    const user = { id: crypto.randomUUID(), username, passwordHash: await bcrypt.hash(password, 12), createdAt: new Date().toISOString(), friends: [] };
+    db.users.push(user); save(); setSession(res, user);
+    res.status(201).json({ user: cleanUser(user) });
+  } catch (e) { console.error("Registration failed:", e); res.status(500).json({ error: "Registrierung ist gerade fehlgeschlagen. Bitte versuche es später erneut." }); }
 });
 app.post("/api/login", async (req, res) => {
   const username = String(req.body.username || "").trim();
   const password = String(req.body.password || "");
-  if (limited("login:" + (req.ip || "unknown"), 12)) return res.status(429).json({ error: "Zu viele Versuche. Bitte kurz warten." });
-  const user = db.users.find(u => u.username.toLowerCase() === username.toLowerCase());
-  if (!user || !(await bcrypt.compare(password, user.passwordHash))) return res.status(401).json({ error: "Benutzername oder Passwort stimmt nicht." });
-  setSession(res, user); res.json({ user: cleanUser(user) });
+  if (limited("login:" + (req.ip || "unknown"), 40)) return res.status(429).json({ error: "Zu viele Versuche. Bitte kurz warten." });
+  try {
+    const user = db.users.find(u => u.username.toLowerCase() === username.toLowerCase());
+    if (!user || !(await bcrypt.compare(password, user.passwordHash))) return res.status(401).json({ error: "Benutzername oder Passwort stimmt nicht." });
+    setSession(res, user); res.json({ user: cleanUser(user) });
+  } catch (e) { console.error("Login failed:", e); res.status(500).json({ error: "Anmeldung ist gerade fehlgeschlagen. Bitte versuche es später erneut." }); }
 });
 app.post("/api/logout", (req, res) => { res.setHeader("Set-Cookie", "pz_session=; HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=0"); res.json({ ok: true }); });
 app.delete("/api/account", auth, (req, res) => {
