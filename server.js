@@ -92,6 +92,23 @@ app.post("/api/login", async (req, res) => {
   setSession(res, user); res.json({ user: cleanUser(user) });
 });
 app.post("/api/logout", (req, res) => { res.setHeader("Set-Cookie", "pz_session=; HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=0"); res.json({ ok: true }); });
+app.delete("/api/account", auth, (req, res) => {
+  const userId = req.user.id;
+  const socketId = online.get(userId);
+  if (socketId) {
+    const activeSocket = io.sockets.sockets.get(socketId);
+    if (activeSocket) activeSocket.disconnect(true);
+    online.delete(userId);
+    io.emit("presence", { userId, username: req.user.username, online: false });
+  }
+  db.users = db.users.filter(u => u.id !== userId);
+  db.users.forEach(u => { u.friends = (u.friends || []).filter(id => id !== userId); });
+  db.friendRequests = db.friendRequests.filter(r => r.from !== userId && r.to !== userId);
+  db.messages = db.messages.filter(m => m.userId !== userId);
+  save();
+  res.setHeader("Set-Cookie", "pz_session=; HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=0");
+  res.json({ ok: true });
+});
 app.get("/api/me", auth, (req, res) => res.json({ user: cleanUser(req.user) }));
 app.get("/api/friends", auth, (req, res) => {
   const friends = (req.user.friends || []).map(id => db.users.find(u => u.id === id)).filter(Boolean).map(u => ({ ...cleanUser(u), online: online.has(u.id) }));
