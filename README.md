@@ -42,3 +42,11 @@ The repository now contains a Node web-service Blueprint in `render.yaml`. The p
 - Plan: Free (if available in your account/region)
 
 Render will generate `SESSION_SECRET` from the Blueprint. The current free filesystem is temporary; connect a managed database and configure durable storage before inviting other people to use real accounts.
+
+
+## PlayStation preparation
+
+- [PlayStation partner inquiry brief](docs/PLAYSTATION-PARTNER-INQUIRY.md)
+- [Technical status and release blockers](docs/TECHNICAL-STATUS.md)
+
+These documents describe the project honestly as an early prototype. They do not imply Sony approval or console compatibility.
