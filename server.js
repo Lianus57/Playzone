@@ -189,6 +189,61 @@ app.post("/api/groups/:id/channels", auth, (req, res) => {
   const channel = { id: crypto.randomUUID(), name, type }; group.channels.push(channel); save();
   res.status(201).json({ channel, group: publicGroup(group) });
 });
+
+app.patch("/api/groups/:id/members/:userId", auth, (req, res) => {
+  const group = db.groups.find(g => g.id === req.params.id);
+  if (!group) return res.status(404).json({ error: "Gruppe nicht gefunden." });
+  const actor = groupMember(group, req.user.id);
+  const target = groupMember(group, req.params.userId);
+  if (!actor || !target) return res.status(404).json({ error: "Mitglied nicht gefunden." });
+  if (target.role === "owner") return res.status(403).json({ error: "Der Gruppenbesitzer kann nicht umgestuft werden." });
+  const role = String(req.body.role || "");
+  if (!["admin", "moderator", "member"].includes(role)) return res.status(400).json({ error: "Ungültige Rolle." });
+  if (actor.role === "owner") {
+    target.role = role;
+  } else if (actor.role === "admin" && ["moderator", "member"].includes(role) && target.role !== "admin") {
+    target.role = role;
+  } else {
+    return res.status(403).json({ error: "Du darfst diese Rolle nicht ändern." });
+  }
+  save(); res.json({ ok: true, group: publicGroup(group) });
+});
+app.delete("/api/groups/:id/members/:userId", auth, (req, res) => {
+  const group = db.groups.find(g => g.id === req.params.id);
+  if (!group) return res.status(404).json({ error: "Gruppe nicht gefunden." });
+  const actor = groupMember(group, req.user.id);
+  const target = groupMember(group, req.params.userId);
+  if (!actor || !target) return res.status(404).json({ error: "Mitglied nicht gefunden." });
+  if (target.role === "owner" || target.userId === req.user.id) return res.status(403).json({ error: "Der Besitzer kann nicht entfernt werden. Zum Verlassen nutze die Gruppenfunktion." });
+  const allowed = actor.role === "owner" ||
+    (actor.role === "admin" && ["moderator", "member"].includes(target.role)) ||
+    (actor.role === "moderator" && target.role === "member");
+  if (!allowed) return res.status(403).json({ error: "Du darfst dieses Mitglied nicht entfernen." });
+  group.members = group.members.filter(m => m.userId !== target.userId);
+  io.in("group:" + group.id).socketsLeave("group:" + group.id);
+  save(); res.json({ ok: true, group: publicGroup(group) });
+});
+app.post("/api/groups/:id/leave", auth, (req, res) => {
+  const group = db.groups.find(g => g.id === req.params.id);
+  if (!group) return res.status(404).json({ error: "Gruppe nicht gefunden." });
+  const member = groupMember(group, req.user.id);
+  if (!member) return res.status(404).json({ error: "Du bist kein Mitglied dieser Gruppe." });
+  if (member.role === "owner") return res.status(400).json({ error: "Der Besitzer kann nicht einfach austreten. Lösche die Gruppe oder übertrage zuerst den Besitz." });
+  group.members = group.members.filter(m => m.userId !== req.user.id);
+  const sock = online.get(req.user.id);
+  if (sock) io.sockets.sockets.get(sock)?.leave("group:" + group.id);
+  save(); res.json({ ok: true });
+});
+app.delete("/api/groups/:id", auth, (req, res) => {
+  const group = db.groups.find(g => g.id === req.params.id);
+  if (!group) return res.status(404).json({ error: "Gruppe nicht gefunden." });
+  if (group.ownerId !== req.user.id) return res.status(403).json({ error: "Nur der Gruppenbesitzer kann die Gruppe löschen." });
+  io.in("group:" + group.id).socketsLeave("group:" + group.id);
+  db.groups = db.groups.filter(g => g.id !== group.id);
+  db.groupMessages = db.groupMessages.filter(m => m.groupId !== group.id);
+  save(); res.json({ ok: true });
+});
+
 app.get("/api/groups/:id/messages", auth, (req, res) => {
   const group = db.groups.find(g => g.id === req.params.id);
   if (!groupMember(group, req.user.id)) return res.status(404).json({ error: "Gruppe nicht gefunden." });
