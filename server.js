@@ -15,7 +15,7 @@ const DATA_DIR = process.env.DATA_DIR || __dirname;
 const DB_FILE = path.join(DATA_DIR, "playzone-data.json");
 
 app.use(express.json({ limit: "20kb" }));
-app.use(express.static(__dirname));
+// Serve only the application shell; never expose server files or the JSON data store.
 
 let db = { users: [], messages: [], friendRequests: [] };
 try { if (fs.existsSync(DB_FILE)) db = { ...db, ...JSON.parse(fs.readFileSync(DB_FILE, "utf8")) }; } catch (e) { console.error("Could not read database:", e.message); }
