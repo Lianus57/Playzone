@@ -1,6 +1,6 @@
 services:
   - type: web
-    name: playzone
+    name: playzone-backend
     runtime: node
     plan: free
     buildCommand: npm install
