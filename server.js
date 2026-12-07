@@ -284,7 +284,11 @@ io.on("connection", socket => {
     io.emit("chat:message", message);
   });
   socket.on("voice:join", room => {
-    const roomName = String(room || "lobby").slice(0, 40);
+    const roomName = String(room || "lobby").slice(0, 120);
+    if (roomName.startsWith("group-")) {
+      const group = db.groups.find(g => g.channels?.some(ch => ch.type === "voice" && roomName === "group-" + g.id + "-" + ch.id));
+      if (!groupMember(group, user.id)) return socket.emit("voice:error", { error: "Du bist kein Mitglied dieses Gruppen-Sprachraums." });
+    }
     socket.join("voice:" + roomName);
     socket.to("voice:" + roomName).emit("voice:peer-joined", { socketId: socket.id, username: user.username });
     socket.emit("voice:joined", { room: roomName });
