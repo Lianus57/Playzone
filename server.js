@@ -158,8 +158,15 @@ io.on("connection", socket => {
     socket.leave("voice:" + roomName);
   });
   socket.on("voice:signal", data => {
-    if (!data || typeof data.to !== "string" || !data.signal) return;
-    io.to(data.to).emit("voice:signal", { from: socket.id, username: user.username, signal: data.signal });
+    if (!data || typeof data.to !== "string" || !data.signal || limited("voice-signal:" + user.id, 180)) return;
+    const target = io.sockets.sockets.get(data.to);
+    if (!target) return;
+    const sharedVoiceRoom = [...socket.rooms].find(room => room.startsWith("voice:") && target.rooms.has(room));
+    if (!sharedVoiceRoom) return;
+    const signal = data.signal;
+    if (!["offer", "answer", "candidate"].includes(signal.type)) return;
+    if ((signal.sdp && String(signal.sdp).length > 12000) || (signal.candidate && JSON.stringify(signal.candidate).length > 3000)) return;
+    target.emit("voice:signal", { from: socket.id, username: user.username, signal });
   });
   socket.on("disconnect", () => {
     if (online.get(user.id) === socket.id) {
