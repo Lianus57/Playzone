@@ -1,8 +1,13 @@
 services:
   - type: web
     name: playzone
-    runtime: static
+    runtime: node
     plan: free
-    buildCommand: ""
-    staticPublishPath: .
+    buildCommand: npm install
+    startCommand: npm start
     autoDeploy: true
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: SESSION_SECRET
+        generateValue: true
