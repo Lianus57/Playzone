@@ -73,6 +73,8 @@ function limited(key, max = 8) {
   return old.count > max;
 }
 
+app.get("/api/health", (req, res) => res.json({ ok: true, service: "PLAYZONE", realtime: true }));
+
 app.post("/api/register", async (req, res) => {
   const username = String(req.body.username || "").trim();
   const password = String(req.body.password || "");
